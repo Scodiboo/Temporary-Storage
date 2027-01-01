@@ -353,14 +353,19 @@ async function loadFiles() {
   if (!currentUser) return;
 
   try {
-    const [foldersResult, filesResult] = await Promise.all([
+    const [foldersResult, filesResult, profilesResult] = await Promise.all([
       db.from("shared_folders").select("*").order("name"),
-      db.from("shared_files").select("*").order("name")
+      db.from("shared_files").select("*").order("name"),
+      db.from("profiles").select("id,display_name")
     ]);
 
     if (foldersResult.error) throw foldersResult.error;
     if (filesResult.error) throw filesResult.error;
+    if (profilesResult.error) throw profilesResult.error;
 
+    const profileNames = new Map(
+      (profilesResult.data || []).map(p => [p.id, p.display_name || "Member"])
+    );
     const folderMap = new Map();
     const pending = [...foldersResult.data];
 
@@ -402,7 +407,7 @@ async function loadFiles() {
         ...f,
         type: "folder",
         path: f.path,
-        shared_by: "Shared member"
+        shared_by: profileNames.get(f.owner_id) || "Member"
       }));
 
     const files = filesResult.data
@@ -411,7 +416,7 @@ async function loadFiles() {
         ...f,
         type: "file",
         path: f.id,
-        shared_by: "Shared member"
+        shared_by: profileNames.get(f.owner_id) || "Member"
       }));
 
     allFiles = [...folders, ...files];
@@ -672,18 +677,22 @@ async function loadUploads() {
   if (!currentUser) return;
 
   try {
-    const { data, error } = await db
-      .from("shared_files")
-      .select("*")
-      .order("created_at", { ascending: false });
+    const [filesResult, profilesResult] = await Promise.all([
+      db.from("shared_files").select("*").order("created_at", { ascending: false }),
+      db.from("profiles").select("id,display_name")
+    ]);
 
-    if (error) throw error;
+    if (filesResult.error) throw filesResult.error;
+    if (profilesResult.error) throw profilesResult.error;
 
-    const items = data.map(f => ({
+    const profileNames = new Map(
+      (profilesResult.data || []).map(p => [p.id, p.display_name || "Member"])
+    );
+    const items = (filesResult.data || []).map(f => ({
       ...f,
       type: "file",
       path: f.id,
-      shared_by: "Community member"
+      shared_by: profileNames.get(f.owner_id) || "Member"
     }));
 
     renderList($("uploadList"), items);
@@ -756,8 +765,39 @@ async function saveText() {
   await uploadFiles([file]);
 }
 
-async function ensureFolderPath(relativePath) {
-  let parentId = currentFolderId;
+async function getOrCreateUserFolder() {
+  const folderName = String(
+    profile?.display_name || currentUser?.email?.split("@")[0] || "Member"
+  ).trim().slice(0, 120) || "Member";
+
+  const { data: existing, error: findError } = await db
+    .from("shared_folders")
+    .select("id")
+    .eq("owner_id", currentUser.id)
+    .is("parent_id", null)
+    .eq("name", folderName)
+    .limit(1)
+    .maybeSingle();
+
+  if (findError) throw findError;
+  if (existing) return existing.id;
+
+  const { data: created, error: createError } = await db
+    .from("shared_folders")
+    .insert({
+      owner_id: currentUser.id,
+      parent_id: null,
+      name: folderName
+    })
+    .select("id")
+    .single();
+
+  if (createError) throw createError;
+  return created.id;
+}
+
+async function ensureFolderPath(relativePath, baseFolderId = currentFolderId) {
+  let parentId = baseFolderId;
 
   const parts = relativePath.split("/").filter(Boolean);
 
@@ -911,9 +951,18 @@ async function uploadFiles(files) {
         const parts = relative.split("/").filter(Boolean);
         const filename = parts.pop();
 
+        // Every member's uploads belong in their own top-level folder.
+        // If they are browsing someone else's folder, keep the upload in their own.
+        const selectedFolder = currentFolderId
+          ? allFolders.find(folder => folder.id === currentFolderId)
+          : null;
+        const baseFolderId = selectedFolder?.owner_id === currentUser.id
+          ? currentFolderId
+          : await getOrCreateUserFolder();
+
         const parentId = parts.length
-          ? await ensureFolderPath(parts.join("/"))
-          : currentFolderId;
+          ? await ensureFolderPath(parts.join("/"), baseFolderId)
+          : baseFolderId;
 
         const fileId = crypto.randomUUID();
         const storagePath =
