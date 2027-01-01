@@ -245,6 +245,17 @@ function makeItem(file) {
       loadFiles();
     };
   } else {
+    const preview = document.createElement("button");
+    preview.className = "action";
+    preview.textContent = "◉";
+    preview.title = "Preview in website";
+    preview.setAttribute("aria-label", "Preview " + file.name);
+    preview.onclick = event => {
+      event.stopPropagation();
+      previewFile(file);
+    };
+    actions.append(preview);
+
     const download = document.createElement("button");
     download.className = "action";
     download.textContent = "↓";
@@ -1179,6 +1190,51 @@ async function uploadFiles(files) {
     await refreshAll();
     toast(completed + " uploaded · " + failed + " failed");
   };
+}
+
+async function previewFile(file) {
+  try {
+    const { data, error } = await db.storage
+      .from(BUCKET)
+      .createSignedUrl(file.storage_path, 300);
+
+    if (error) throw error;
+    const url = data.signedUrl;
+    const name = file.name || "File";
+    const mime = (file.mime_type || "").toLowerCase();
+    const ext = name.split(".").pop().toLowerCase();
+    const imageExt = ["jpg","jpeg","png","gif","webp","bmp","svg"];
+    const videoExt = ["mp4","webm","ogv","mov","m4v"];
+    const audioExt = ["mp3","wav","ogg","m4a","aac","flac"];
+    const textExt = ["txt","md","csv","json","log","xml","html","css","js"];
+    let content = "";
+
+    if (mime.startsWith("image/") || imageExt.includes(ext)) {
+      content = '<div class="file-preview-center"><img class="file-preview-image" src="' + url + '" alt="' + escapeHTML(name) + '"></div>';
+    } else if (mime.startsWith("video/") || videoExt.includes(ext)) {
+      content = '<video class="file-preview-media" controls playsinline src="' + url + '"></video>';
+    } else if (mime.startsWith("audio/") || audioExt.includes(ext)) {
+      content = '<div class="file-preview-audio"><div class="big-icon">♫</div><audio controls src="' + url + '"></audio></div>';
+    } else if (mime === "application/pdf" || ext === "pdf") {
+      content = '<iframe class="file-preview-pdf" src="' + url + '#toolbar=1" title="' + escapeHTML(name) + '"></iframe>';
+    } else if (mime.startsWith("text/") || textExt.includes(ext)) {
+      openModal("Preview · " + name, '<div class="file-preview-text">Loading preview...</div>');
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Could not load file preview");
+      const text = await response.text();
+      const target = document.querySelector(".file-preview-text");
+      if (target) target.textContent = text.slice(0, 500000);
+      return;
+    } else {
+      return toast("Preview is not supported for this file type. Use Download instead.");
+    }
+
+    openModal("Preview · " + name,
+      '<div class="file-preview">' + content + '</div>' +
+      '<button class="primary" onclick="closeModal()">Close preview</button>');
+  } catch (e) {
+    toast("Could not preview file: " + e.message);
+  }
 }
 
 async function downloadFile(file) {
