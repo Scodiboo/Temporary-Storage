@@ -18,6 +18,9 @@ let allFiles = [];
 let allFolders = [];
 let storageUsed = 0;
 let realtimeChannel = null;
+let selectedItems = new Map();
+let longPressTimer = null;
+let suppressNextItemClick = false;
 
 function toast(message) {
   const el = $("toast");
@@ -283,7 +286,134 @@ function makeItem(file) {
   }
 
   row.append(icon, info, actions);
+
+  if (hostMode || file.owner_id === currentUser?.id) {
+    row.addEventListener("contextmenu", event => event.preventDefault());
+    row.addEventListener("pointerdown", () => {
+      clearTimeout(longPressTimer);
+      longPressTimer = setTimeout(() => {
+        suppressNextItemClick = true;
+        toggleDeleteSelection(file, row);
+        if (navigator.vibrate) navigator.vibrate(35);
+      }, 550);
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(type =>
+      row.addEventListener(type, () => clearTimeout(longPressTimer))
+    );
+    row.addEventListener("click", event => {
+      if (suppressNextItemClick) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        suppressNextItemClick = false;
+        return;
+      }
+      if (selectedItems.size) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        toggleDeleteSelection(file, row);
+      }
+    }, true);
+  }
+  if (selectedItems.has(file.id)) row.classList.add("selected-for-delete");
   return row;
+}
+
+function toggleDeleteSelection(file, row) {
+  if (selectedItems.has(file.id)) selectedItems.delete(file.id);
+  else selectedItems.set(file.id, file);
+  row.classList.toggle("selected-for-delete", selectedItems.has(file.id));
+  updateDeleteSelectionBar();
+}
+
+function updateDeleteSelectionBar() {
+  let bar = document.getElementById("deleteSelectionBar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "deleteSelectionBar";
+    bar.className = "selection-toolbar";
+    const toolbar = document.querySelector("#files .toolbar");
+    if (toolbar) toolbar.insertAdjacentElement("afterend", bar);
+  }
+  if (!bar) return;
+  bar.replaceChildren();
+  if (!selectedItems.size) {
+    bar.classList.remove("visible");
+    return;
+  }
+  bar.classList.add("visible");
+  const label = document.createElement("span");
+  label.textContent = selectedItems.size + " selected";
+  const cancel = document.createElement("button");
+  cancel.textContent = "Cancel";
+  cancel.onclick = clearDeleteSelection;
+  const remove = document.createElement("button");
+  remove.className = "bulk-delete";
+  remove.textContent = "Delete selected";
+  remove.onclick = confirmDeleteSelection;
+  bar.append(label, cancel, remove);
+}
+
+function clearDeleteSelection() {
+  selectedItems.clear();
+  document.querySelectorAll(".selected-for-delete").forEach(row =>
+    row.classList.remove("selected-for-delete")
+  );
+  updateDeleteSelectionBar();
+}
+
+async function confirmDeleteSelection() {
+  const items = [...selectedItems.values()];
+  if (!items.length) return;
+  openModal("Delete selected items?", `
+    <div class="delete-warning-icon">!</div>
+    <div class="delete-message">Delete ${items.length} selected item(s)?</div>
+    <div class="delete-detail">Folders and their contents will also be deleted. This cannot be undone.</div>
+    <div class="delete-actions">
+      <button class="delete-cancel" onclick="closeModal()">Cancel</button>
+      <button class="delete-confirm" id="confirmBulkDelete">Delete selected</button>
+    </div>
+  `);
+  document.querySelector(".modal-card")?.classList.add("delete-dialog");
+  $("confirmBulkDelete").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Deleting...";
+    try {
+      for (const file of items) {
+        if (!hostMode && file.owner_id !== currentUser.id) throw new Error("You can only delete your own items");
+        if (file.type === "folder") {
+          const descendants = allFolders.filter(f =>
+            f.id === file.id || (f.path && file.path && f.path.startsWith(file.path + "/"))
+          );
+          const ids = descendants.map(f => f.id);
+          const { data: files, error } = await db.from("shared_files")
+            .select("storage_path").in("folder_id", ids.length ? ids : [file.id]);
+          if (error) throw error;
+          const paths = (files || []).map(f => f.storage_path).filter(Boolean);
+          for (let i = 0; i < paths.length; i += 100) {
+            const { error: storageError } = await db.storage.from(BUCKET).remove(paths.slice(i, i + 100));
+            if (storageError) throw storageError;
+          }
+          const { error: folderError } = await db.from("shared_folders").delete().eq("id", file.id);
+          if (folderError) throw folderError;
+        } else {
+          const { error: storageError } = await db.storage.from(BUCKET).remove([file.storage_path]);
+          if (storageError) throw storageError;
+          const { error } = await db.from("shared_files").delete().eq("id", file.id);
+          if (error) throw error;
+        }
+      }
+      closeModal();
+      clearDeleteSelection();
+      toast("Selected items deleted");
+      await refreshAll();
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = "Delete selected";
+      toast("Delete failed: " + error.message);
+      await refreshAll();
+    }
+  };
 }
 
 function renderList(element, files) {
@@ -298,6 +428,7 @@ function renderList(element, files) {
   }
 
   files.forEach(file => element.append(makeItem(file)));
+  updateDeleteSelectionBar();
 }
 
 function renderFiles() {
