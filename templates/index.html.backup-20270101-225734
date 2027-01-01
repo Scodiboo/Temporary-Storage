@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<meta name="description" content="Nearby hotspot file sharing">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<title>Hotspot Share</title>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon">☁</div>
+    <div><b>Hotspot Share</b><small>Shared online workspace</small></div>
+  </div>
+  <div class="online"><i></i> Online</div><button id="accountButton" class="account-button" onclick="showAccount()">Account</button>
+</header>
+
+<main>
+<section id="home" class="page active">
+  <div class="welcome">
+    <div><small>YOUR SHARED WORKSPACE</small><h1>Welcome!</h1><p>Share files with your community.</p></div>
+    <div class="avatar">☁</div>
+  </div>
+  <div class="stats">
+    <div class="stat"><span>STORAGE USED</span><strong id="storage">0 MB</strong><small>Shared files</small></div>
+    <div class="stat"><span>YOUR ROLE</span><strong id="role">Visitor</strong><small id="roleDetail">Local network</small></div>
+  </div>
+  <div class="quick">
+    <button onclick="newFolder()"> <span>＋</span>New folder</button>
+    <button onclick="document.querySelector('#uploadInput').click()"><span>↑</span>Upload</button>
+    <button onclick="newText()"><span>▤</span>New file</button>
+  </div>
+  <div class="section-heading"><h2>Recent uploads</h2><button class="link" onclick="showPage('files')">See all</button></div>
+  <div id="recent" class="file-list"></div>
+</section>
+
+<section id="files" class="page">
+  <div class="section-heading"><div><small>STORAGE</small><h1>My Files</h1></div><button class="round" onclick="loadFiles()">↻</button></div>
+  <div class="search">⌕ <input id="search" placeholder="Search files and folders..." oninput="renderFiles()"></div>
+  <div class="crumb" id="crumb"></div>
+  <div class="toolbar">
+    <button onclick="newFolder()">＋ Folder</button>
+    <button onclick="newText()">▤ Text file</button>
+    <button onclick="document.querySelector('#uploadInput').click()">↑ Upload</button><button onclick="document.querySelector('#folderInput').click()">📁 Upload folder</button>
+  </div>
+  <div id="filesList" class="file-list"></div>
+</section>
+
+<section id="uploads" class="page">
+  <small>COMMUNITY SHARING</small>
+  <h1>Uploads</h1>
+  <p class="muted">Files shared by devices connected to this hotspot.</p>
+  <div id="uploadList" class="file-list"></div>
+</section>
+
+<section id="devices" class="page">
+  <small>LOCAL NETWORK</small>
+  <h1>Devices</h1>
+  <div class="info-card"><div class="big-icon">⌁</div><h3>Online sharing</h3><p>Sign in to access the shared online workspace.</p></div>
+  <div class="info-card"><h3>Your device</h3><p id="deviceInfo">Detecting device...</p><p id="hostInfo"></p></div>
+</section>
+
+<section id="settings" class="page">
+  <small>APPLICATION</small>
+  <h1>Settings</h1>
+  <div class="info-card">
+    <h3>Sharing permissions</h3>
+    <div class="setting-row"><span>Visitors can upload</span><b class="yes">ON</b></div>
+    <div class="setting-row"><span>Visitors can download</span><b class="yes">ON</b></div>
+    <div class="setting-row"><span>Visitors can create folders</span><b class="yes">ON</b></div>
+    <div class="setting-row"><span>Visitors can delete files</span><b class="no">OFF</b></div>
+    <div class="setting-row"><span>Visitors can rename files</span><b class="no">OFF</b></div>
+  </div>
+  <div class="info-card"><h3>About</h3><p>Hotspot Share · Version 1.0</p><p>Nearby local file sharing.</p></div>
+</section>
+</main>
+
+<nav class="bottom-nav">
+  <button class="nav active" data-page="home" onclick="showPage('home')"><span>⌂</span>Home</button>
+  <button class="nav" data-page="files" onclick="showPage('files')"><span>▣</span>Files</button>
+  <button class="nav" data-page="uploads" onclick="showPage('uploads')"><span>↑</span>Uploads</button>
+  <button class="nav" data-page="devices" onclick="showPage('devices')"><span>♧</span>Devices</button>
+  <button class="nav" data-page="settings" onclick="showPage('settings')"><span>⚙</span>Settings</button>
+</nav>
+</div>
+
+<input id="uploadInput" type="file" multiple hidden onchange="uploadFiles(this.files)"><input id="folderInput" type="file" webkitdirectory directory multiple hidden onchange="uploadFiles(this.files)">
+<div id="modal" class="modal">
+ <div class="modal-card">
+  <div class="modal-head"><h3 id="modalTitle">Create folder</h3><button onclick="closeModal()">✕</button></div>
+  <div id="modalBody"></div>
+ </div>
+</div>
+<div id="toast" class="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/static/config.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

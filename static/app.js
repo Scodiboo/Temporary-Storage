@@ -1,0 +1,1169 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const BUCKET = "shared-files";
+const STORAGE_LIMIT = 5 * 1024 * 1024 * 1024;
+
+const db = window.supabase.createClient(
+  window.HOTSPOT_SUPABASE_URL,
+  window.HOTSPOT_SUPABASE_KEY
+);
+
+let currentPath = "";
+let currentFolderId = null;
+let currentUser = null;
+let profile = null;
+let hostMode = false;
+let allFiles = [];
+let allFolders = [];
+let storageUsed = 0;
+let realtimeChannel = null;
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+function sizeText(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), 3);
+  return (bytes / 1024 ** i).toFixed(i ? 1 : 0) + " " + units[i];
+}
+
+function dateText(value) {
+  return new Date(value).toLocaleString([], {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  });
+}
+
+function remainingText(value) {
+  const ms = new Date(value).getTime() - Date.now();
+  if (ms <= 0) return "Expired";
+  const hours = Math.floor(ms / 3600000);
+  const days = Math.floor(hours / 24);
+  return days
+    ? `${days}d ${hours % 24}h remaining`
+    : `${hours}h ${Math.floor((ms % 3600000) / 60000)}m remaining`;
+}
+
+function fileIcon(file) {
+  if (file.type === "folder") return "📁";
+  const ext = file.name.split(".").pop().toLowerCase();
+  if (["jpg","jpeg","png","webp","gif"].includes(ext)) return "🖼️";
+  if (["mp4","mkv","mov","avi"].includes(ext)) return "🎬";
+  if (["mp3","wav","ogg"].includes(ext)) return "🎵";
+  if (["zip","rar","7z","tar","gz"].includes(ext)) return "📦";
+  if (ext === "pdf") return "📕";
+  if (["txt","doc","docx"].includes(ext)) return "📄";
+  return "📃";
+}
+
+function showPage(name) {
+  if (!currentUser) return showAccount();
+
+  document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".nav").forEach(b => b.classList.remove("active"));
+
+  $(name)?.classList.add("active");
+  document.querySelector(`[data-page="${name}"]`)?.classList.add("active");
+
+  if (name === "files") loadFiles();
+  if (name === "uploads") loadUploads();
+  if (name === "home") loadRecent();
+  if (name === "history") loadHistory();
+}
+
+function openModal(title, html) {
+  $("modalTitle").textContent = title;
+  $("modalBody").innerHTML = html;
+  $("modal").classList.add("open");
+}
+
+function closeModal() {
+  $("modal").classList.remove("open", "confirm-mode");
+  document.querySelector(".modal-card")?.classList.remove("delete-dialog");
+  $("modalBody").replaceChildren();
+}
+
+function showAccount() {
+  if (currentUser) {
+    openModal("Your account", `
+      <p><b>${escapeHTML(profile?.display_name || currentUser.email)}</b></p>
+      <p class="muted">${escapeHTML(currentUser.email)}</p>
+      <p>Role: ${escapeHTML(profile?.role || "member")}</p>
+      <button class="primary" onclick="signOut()">Sign out</button>
+    `);
+    return;
+  }
+
+  openModal("Welcome to Temporary Storage", `
+    <p class="muted">Sign in or create an account to access shared files.</p>
+    <label>Email address</label>
+    <input class="field" id="authEmail" type="email" placeholder="you@example.com">
+    <label>Password</label>
+    <input class="field" id="authPassword" type="password" placeholder="Password">
+    <label>Display name (for registration)</label>
+    <input class="field" id="authName" maxlength="40" placeholder="Your name">
+    <div class="auth-actions">
+      <button class="primary" onclick="signIn()">Sign in</button>
+      <button class="primary" onclick="signUp()">Create account</button>
+    </div>
+  `);
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  })[c]);
+}
+
+async function signIn() {
+  const email = $("authEmail").value.trim();
+  const password = $("authPassword").value;
+
+  if (!email || !password) return toast("Enter email and password");
+
+  const { error } = await db.auth.signInWithPassword({ email, password });
+  if (error) return toast(error.message);
+
+  closeModal();
+  await start();
+  toast("Signed in successfully");
+}
+
+async function signUp() {
+  const email = $("authEmail").value.trim();
+  const password = $("authPassword").value;
+  const name = $("authName").value.trim();
+
+  if (!email || !password || !name) return toast("Complete all registration fields");
+  if (password.length < 8) return toast("Password must be at least 8 characters");
+
+  const { data, error } = await db.auth.signUp({
+    email,
+    password,
+    options: { data: { display_name: name } }
+  });
+
+  if (error) return toast(error.message);
+
+  if (data.session) {
+    closeModal();
+    await start();
+    toast("Account created");
+  } else {
+    openModal("Check your email", `
+      <p>Registration submitted. Confirm your email, then return here and sign in.</p>
+      <button class="primary" onclick="showAccount()">Back to sign in</button>
+    `);
+  }
+}
+
+async function signOut() {
+  const { error } = await db.auth.signOut();
+  if (error) return toast(error.message);
+
+  currentUser = null;
+  profile = null;
+  hostMode = false;
+  closeModal();
+
+  if (realtimeChannel) {
+    await db.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+
+  $("role").textContent = "Signed out";
+  $("roleDetail").textContent = "Sign in to continue";
+  $("accountButton").textContent = "Account";
+  toast("Signed out");
+  showAccount();
+}
+
+function makeItem(file) {
+  const row = document.createElement("div");
+  row.className = "file-item";
+  row.dataset.path = file.path || file.id;
+  row.dataset.itemId = file.id;
+  row.dataset.itemType = file.type;
+
+  const icon = document.createElement("div");
+  icon.className = "file-icon";
+  icon.textContent = fileIcon(file);
+
+  const info = document.createElement("div");
+  info.className = "file-info";
+
+  const name = document.createElement("div");
+  name.className = "file-name";
+  name.textContent = file.name;
+
+  const meta = document.createElement("div");
+  meta.className = "file-meta";
+
+  if (file.type === "folder") {
+    meta.textContent = "Folder · " + (file.shared_by || "Shared");
+  } else {
+    meta.textContent = sizeText(file.size) + " · Shared by " + (file.shared_by || "Member");
+  }
+
+  info.append(name, meta);
+
+  if (file.expires_at) {
+    const expiration = document.createElement("span");
+    expiration.className = "expiration";
+    expiration.textContent = "Expires: " + dateText(file.expires_at) +
+      " · " + remainingText(file.expires_at);
+    info.append(expiration);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "file-actions";
+
+  if (file.type === "folder") {
+    row.classList.add("folder-item");
+    const open = document.createElement("button");
+    open.className = "action";
+    open.textContent = "›";
+    open.title = "Open folder";
+    open.onclick = (event) => {
+      event.stopPropagation();
+      currentFolderId = file.id;
+      currentPath = file.path || file.name;
+      loadFiles();
+    };
+    actions.append(open);
+
+    row.onclick = () => {
+      currentFolderId = file.id;
+      currentPath = file.path || file.name;
+      loadFiles();
+    };
+  } else {
+    const download = document.createElement("button");
+    download.className = "action";
+    download.textContent = "↓";
+    download.title = "Download";
+    download.onclick = (event) => {
+      event.stopPropagation();
+      downloadFile(file);
+    };
+    actions.append(download);
+
+    if (hostMode || file.owner_id === currentUser?.id) {
+      const rename = document.createElement("button");
+      rename.className = "action";
+      rename.textContent = "✎";
+      rename.title = "Rename";
+      rename.onclick = (event) => {
+        event.stopPropagation();
+        renameFile(file);
+      };
+      actions.append(rename);
+    }
+  }
+
+  if (hostMode || file.owner_id === currentUser?.id) {
+    const del = document.createElement("button");
+    del.className = "action";
+    del.textContent = "×";
+    del.title = "Delete";
+    del.onclick = (event) => {
+      event.stopPropagation();
+      deleteItem(file);
+    };
+    actions.append(del);
+  }
+
+  row.append(icon, info, actions);
+  return row;
+}
+
+function renderList(element, files) {
+  element.replaceChildren();
+
+  if (!files.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "Nothing here yet. Upload a file or create a folder.";
+    element.append(empty);
+    return;
+  }
+
+  files.forEach(file => element.append(makeItem(file)));
+}
+
+function renderFiles() {
+  const search = $("search").value.toLowerCase();
+  renderList(
+    $("filesList"),
+    allFiles.filter(f => f.name.toLowerCase().includes(search))
+  );
+}
+
+function renderCrumb() {
+  const el = $("crumb");
+  el.replaceChildren();
+
+  const root = document.createElement("button");
+  root.textContent = "Home";
+  root.onclick = () => {
+    currentPath = "";
+    currentFolderId = null;
+    loadFiles();
+  };
+  el.append(root);
+
+  const parts = currentPath.split("/").filter(Boolean);
+  let accumulated = "";
+
+  parts.forEach((part, index) => {
+    el.append(document.createTextNode(" / "));
+    accumulated = accumulated ? accumulated + "/" + part : part;
+
+    const button = document.createElement("button");
+    button.textContent = part;
+
+    const target = allFolders.find(f => f.path === accumulated);
+    button.onclick = () => {
+      currentPath = accumulated;
+      currentFolderId = target?.id || null;
+      loadFiles();
+    };
+    el.append(button);
+  });
+}
+
+function getPath(folderId) {
+  if (!folderId) return "";
+
+  const folder = allFolders.find(f => f.id === folderId);
+  if (!folder) return "";
+  return folder.path || folder.name;
+}
+
+async function loadFiles() {
+  if (!currentUser) return;
+
+  try {
+    const [foldersResult, filesResult] = await Promise.all([
+      db.from("shared_folders").select("*").order("name"),
+      db.from("shared_files").select("*").order("name")
+    ]);
+
+    if (foldersResult.error) throw foldersResult.error;
+    if (filesResult.error) throw filesResult.error;
+
+    const folderMap = new Map();
+    const pending = [...foldersResult.data];
+
+    while (pending.length) {
+      let progress = false;
+
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const folder = pending[i];
+        if (!folder.parent_id || folderMap.has(folder.parent_id)) {
+          const parentPath = folder.parent_id
+            ? folderMap.get(folder.parent_id).path
+            : "";
+          folder.path = parentPath ? parentPath + "/" + folder.name : folder.name;
+          folderMap.set(folder.id, folder);
+          pending.splice(i, 1);
+          progress = true;
+        }
+      }
+
+      if (!progress) break;
+    }
+
+    allFolders = [...folderMap.values()];
+
+    const folderPath = currentFolderId
+      ? folderMap.get(currentFolderId)?.path
+      : "";
+
+    if (currentFolderId && !folderPath) {
+      currentFolderId = null;
+      currentPath = "";
+    }
+
+    currentPath = folderPath || "";
+
+    const folders = allFolders
+      .filter(f => (f.parent_id || null) === currentFolderId)
+      .map(f => ({
+        ...f,
+        type: "folder",
+        path: f.path,
+        shared_by: "Shared member"
+      }));
+
+    const files = filesResult.data
+      .filter(f => (f.folder_id || null) === currentFolderId)
+      .map(f => ({
+        ...f,
+        type: "file",
+        path: f.id,
+        shared_by: "Shared member"
+      }));
+
+    allFiles = [...folders, ...files];
+
+    renderCrumb();
+    renderFiles();
+    await loadStorageUsage();
+  } catch (e) {
+    toast("Could not load files: " + e.message);
+  }
+}
+
+async function loadStorageUsage() {
+  const { data, error } = await db
+    .from("shared_files")
+    .select("size");
+
+  if (error) throw error;
+
+  storageUsed = data.reduce((sum, f) => sum + Number(f.size || 0), 0);
+  $("storage").textContent =
+    sizeText(storageUsed) + " / " + sizeText(STORAGE_LIMIT);
+}
+
+async function loadRecent() {
+  if (!currentUser) return;
+
+  const container = $("recent");
+  if (!container) return;
+
+  try {
+    const [filesResult, foldersResult] = await Promise.all([
+      db.from("shared_files")
+        .select("id,name,created_at")
+        .order("created_at", { ascending: false })
+        .limit(100),
+
+      db.from("shared_folders")
+        .select("id,name,created_at,parent_id")
+        .order("created_at", { ascending: false })
+        .limit(100)
+    ]);
+
+    if (filesResult.error) throw filesResult.error;
+    if (foldersResult.error) throw foldersResult.error;
+
+    const items = [
+      ...(filesResult.data || []).map(item => ({
+        ...item,
+        type: "file"
+      })),
+      ...(foldersResult.data || [])
+        .filter(item => item.parent_id === null)
+        .map(item => ({
+          ...item,
+          type: "folder"
+        }))
+    ];
+
+    items.sort((a, b) =>
+      new Date(b.created_at || 0).getTime() -
+      new Date(a.created_at || 0).getTime()
+    );
+
+    const recentItems = items.slice(0, 30);
+    container.replaceChildren();
+
+    if (!recentItems.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No files or folders yet.";
+      container.append(empty);
+      return;
+    }
+
+    recentItems.forEach(item => {
+      const row = document.createElement("div");
+      row.className = "file-item";
+
+      const icon = document.createElement("div");
+      icon.className = "file-icon";
+      icon.textContent = item.type === "folder" ? "📁" : "📄";
+
+      const info = document.createElement("div");
+      info.className = "file-info";
+
+      const name = document.createElement("div");
+      name.className = "file-name";
+      name.textContent = item.name || "Unnamed item";
+
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+      meta.textContent =
+        (item.type === "folder" ? "Folder" : "Uploaded") +
+        " · " + dateText(item.created_at);
+
+      info.append(name, meta);
+      row.append(icon, info);
+      container.append(row);
+    });
+
+  } catch (e) {
+    toast("Recent uploads: " + e.message);
+  }
+}
+async function loadHistory() {
+  if (!currentUser) return;
+
+  const container = $("historyList");
+  if (!container) return;
+
+  container.innerHTML = '<div class="empty">Loading history...</div>';
+
+  try {
+    const { data, error } = await db
+      .from("activity")
+      .select("*")
+      .eq("actor_id", currentUser.id)
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (error) throw error;
+
+    container.replaceChildren();
+
+    if (!data || !data.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No activity recorded yet.";
+      container.append(empty);
+      return;
+    }
+
+    data.forEach(activity => {
+      const row = document.createElement("div");
+      row.className = "file-item";
+
+      const icon = document.createElement("div");
+      icon.className = "file-icon";
+
+      const action = String(activity.action || "").toLowerCase();
+      icon.textContent = activity.item_type === "folder"
+        ? "📁"
+        : action.includes("delete") ? "🗑️" : "📄";
+
+      const info = document.createElement("div");
+      info.className = "file-info";
+
+      const name = document.createElement("div");
+      name.className = "file-name";
+      name.textContent = activity.item_name || "Shared item";
+
+      const meta = document.createElement("div");
+      meta.className = "file-meta";
+      meta.textContent =
+        String(activity.action || "updated").replaceAll("_", " ") +
+        " · " + dateText(activity.created_at);
+
+      info.append(name, meta);
+      row.append(icon, info);
+      container.append(row);
+    });
+
+  } catch (e) {
+    container.innerHTML = '<div class="empty">Could not load history.</div>';
+    toast("History: " + e.message);
+  }
+}
+
+
+async function renameFile(file) {
+  if (!currentUser) return showAccount();
+  if (!hostMode && file.owner_id !== currentUser.id) {
+    return toast("You can only rename your own files");
+  }
+
+  openModal("Rename file", `
+    <label>New file name</label>
+    <input class="field" id="renameFileName" maxlength="255"
+      value="${escapeHTML(file.name)}" placeholder="File name">
+    <div class="auth-actions">
+      <button class="delete-cancel" onclick="closeModal()">Cancel</button>
+      <button class="primary" id="confirmRenameButton">Save name</button>
+    </div>
+  `);
+
+  const input = $("renameFileName");
+  input?.focus();
+  input?.select();
+
+  $("confirmRenameButton").onclick = async () => {
+    const button = $("confirmRenameButton");
+    const newName = input.value.trim();
+
+    if (!newName) return toast("Enter a file name");
+    if (/[\/\\\\]/.test(newName)) return toast("File names cannot contain / or \\\\");
+    if (newName === file.name) return closeModal();
+
+    button.disabled = true;
+    button.textContent = "Saving...";
+
+    try {
+      const { error } = await db
+        .from("shared_files")
+        .update({ name: newName })
+        .eq("id", file.id);
+
+      if (error) throw error;
+
+      closeModal();
+      toast("File renamed");
+      await refreshAll();
+      if ($("history")?.classList.contains("active")) await loadHistory();
+    } catch (e) {
+      button.disabled = false;
+      button.textContent = "Save name";
+      toast("Rename failed: " + e.message);
+    }
+  };
+}
+
+async function clearHistory() {
+  if (!currentUser) return showAccount();
+
+  openModal("Clear your history?", `
+    <p>This permanently deletes your activity history. It will not delete your files or folders, or anyone else's history.</p>
+    <div class="delete-actions">
+      <button class="delete-cancel" onclick="closeModal()">Cancel</button>
+      <button class="delete-confirm" id="confirmClearHistory">Clear history</button>
+    </div>
+  `);
+
+  const button = $("confirmClearHistory");
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = "Clearing...";
+
+    try {
+      const { error } = await db
+        .from("activity")
+        .delete()
+        .eq("actor_id", currentUser.id);
+
+      if (error) throw error;
+
+      closeModal();
+      await loadHistory();
+      toast("Your history was cleared");
+    } catch (e) {
+      button.disabled = false;
+      button.textContent = "Clear history";
+      toast("Could not clear history: " + e.message);
+    }
+  };
+}
+
+async function loadUploads() {
+  if (!currentUser) return;
+
+  try {
+    const { data, error } = await db
+      .from("shared_files")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    const items = data.map(f => ({
+      ...f,
+      type: "file",
+      path: f.id,
+      shared_by: "Community member"
+    }));
+
+    renderList($("uploadList"), items);
+  } catch (e) {
+    toast("Uploads: " + e.message);
+  }
+}
+
+function newFolder() {
+  if (!currentUser) return showAccount();
+
+  openModal("Create new folder", `
+    <label>Folder name</label>
+    <input class="field" id="folderName" maxlength="120" placeholder="e.g. Documents">
+    <button class="primary" onclick="saveFolder()">Create folder</button>
+  `);
+}
+
+async function saveFolder() {
+  const name = $("folderName").value.trim();
+  if (!name) return toast("Enter a folder name");
+  if (name.includes("/")) return toast("Folder name cannot contain /");
+
+  const button = document.querySelector("#modalBody .primary");
+  if (!button || button.disabled) return;
+
+  button.disabled = true;
+  button.innerHTML = '<span class="spinner"></span> Creating folder...';
+
+  try {
+    const { error } = await db.from("shared_folders").insert({
+      owner_id: currentUser.id,
+      parent_id: currentFolderId,
+      name
+    });
+
+    if (error) throw error;
+
+    button.innerHTML = '<span class="success-animation">✓</span> Created';
+    toast("Folder created · Expires in 48 hours");
+    await refreshAll();
+    setTimeout(closeModal, 450);
+  } catch (e) {
+    button.disabled = false;
+    button.textContent = "Create folder";
+    toast("Could not create folder: " + e.message);
+  }
+}
+
+function newText() {
+  if (!currentUser) return showAccount();
+
+  openModal("Create text file", `
+    <label>File name</label>
+    <input class="field" id="textName" placeholder="Notes.txt">
+    <label>Content</label>
+    <textarea class="field" id="textContent" rows="5" placeholder="Write something..."></textarea>
+    <button class="primary" onclick="saveText()">Create file</button>
+  `);
+}
+
+async function saveText() {
+  const name = $("textName").value.trim();
+  if (!name) return toast("Enter a file name");
+
+  const content = $("textContent").value;
+  const file = new File([content], name, { type: "text/plain" });
+
+  closeModal();
+  await uploadFiles([file]);
+}
+
+async function ensureFolderPath(relativePath) {
+  let parentId = currentFolderId;
+
+  const parts = relativePath.split("/").filter(Boolean);
+
+  for (const name of parts) {
+    const { data, error } = await db
+      .from("shared_folders")
+      .select("id")
+      .eq("parent_id", parentId)
+      .eq("name", name)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (data) {
+      parentId = data.id;
+      continue;
+    }
+
+    const { data: created, error: createError } = await db
+      .from("shared_folders")
+      .insert({
+        owner_id: currentUser.id,
+        parent_id: parentId,
+        name
+      })
+      .select("id")
+      .single();
+
+    if (createError) throw createError;
+    parentId = created.id;
+  }
+
+  return parentId;
+}
+
+function xhrUpload(file, storagePath, token, progressCallback) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const encodedPath = storagePath.split("/").map(encodeURIComponent).join("/");
+
+    xhr.open(
+      "POST",
+      window.HOTSPOT_SUPABASE_URL +
+      "/storage/v1/object/" + BUCKET + "/" + encodedPath
+    );
+
+    xhr.setRequestHeader("apikey", window.HOTSPOT_SUPABASE_KEY);
+    xhr.setRequestHeader("Authorization", "Bearer " + token);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("x-upsert", "false");
+    xhr.timeout = 30 * 60 * 1000;
+
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) {
+        progressCallback(event.loaded, event.total);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        let message = "Storage upload failed (" + xhr.status + ")";
+        try {
+          const body = JSON.parse(xhr.responseText);
+          message = body.message || body.error || message;
+        } catch {}
+        reject(new Error(message));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error("Network connection failed"));
+    xhr.ontimeout = () => reject(new Error("Upload timed out"));
+    xhr.send(file);
+  });
+}
+
+function chooseFolderUpload() {
+  if (!currentUser) return showAccount();
+
+  const input = $("folderInput");
+  if (!input) return toast("Folder picker is unavailable.");
+
+  if (!("webkitdirectory" in document.createElement("input"))) {
+    openModal("Folder upload not supported", `
+      <p>This browser does not support selecting an entire folder.</p>
+      <p class="muted">You can still upload multiple files using the Upload button, or try a browser that supports folder selection.</p>
+      <button class="primary" onclick="closeModal(); document.querySelector('#uploadInput').click()">Choose files instead</button>
+    `);
+    return;
+  }
+
+  input.value = "";
+  input.click();
+}
+
+async function uploadFiles(files) {
+  if (!currentUser) return showAccount();
+  if (!files || !files.length) return;
+
+  const list = Array.from(files);
+  const totalSize = list.reduce((sum, f) => sum + f.size, 0);
+
+  if (storageUsed + totalSize > STORAGE_LIMIT) {
+    return toast("Not enough shared storage space");
+  }
+
+  const { data: sessionData } = await db.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) return toast("Please sign in again");
+
+  openModal("Upload files", `
+    <p>${list.length} file(s) · ${sizeText(totalSize)}</p>
+    <p class="muted">Files expire 48 hours after upload.</p>
+    <div id="uploadProgress" class="progress-panel">
+      <div class="progress-header">
+        <span id="progressStatus">Preparing upload...</span>
+        <b id="progressPercent">0%</b>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <div class="progress-detail">
+        <span id="progressBytes">0 B uploaded</span>
+        <span>${sizeText(totalSize)}</span>
+      </div>
+    </div>
+    <div id="uploadResult"></div>
+    <button class="primary" id="confirmUpload">Start upload</button>
+  `);
+
+  $("confirmUpload").onclick = async () => {
+    const button = $("confirmUpload");
+    button.disabled = true;
+    button.textContent = "Uploading...";
+
+    const fill = $("progressFill");
+    const percent = $("progressPercent");
+    const bytes = $("progressBytes");
+    const status = $("progressStatus");
+    const result = $("uploadResult");
+
+    let completed = 0;
+    let failed = 0;
+    let uploaded = 0;
+    let completedBytes = 0;
+
+    for (const file of list) {
+      try {
+        const relative = file.webkitRelativePath || file.name;
+        const parts = relative.split("/").filter(Boolean);
+        const filename = parts.pop();
+
+        const parentId = parts.length
+          ? await ensureFolderPath(parts.join("/"))
+          : currentFolderId;
+
+        const fileId = crypto.randomUUID();
+        const storagePath =
+          currentUser.id + "/" + fileId + "/" + filename;
+
+        status.textContent = "Uploading " + filename;
+
+        await xhrUpload(file, storagePath, token, (loaded) => {
+          const overall = completedBytes + loaded;
+          const value = totalSize
+            ? Math.round(overall / totalSize * 100)
+            : 100;
+
+          fill.style.width = value + "%";
+          percent.textContent = value + "%";
+          bytes.textContent = sizeText(overall) + " uploaded";
+        });
+
+        const { error } = await db.from("shared_files").insert({
+          id: fileId,
+          owner_id: currentUser.id,
+          folder_id: parentId,
+          name: filename,
+          storage_path: storagePath,
+          size: file.size,
+          mime_type: file.type || "application/octet-stream"
+        });
+
+        if (error) {
+          await db.storage.from(BUCKET).remove([storagePath]);
+          throw error;
+        }
+
+        completed++;
+        uploaded += file.size;
+        completedBytes += file.size;
+        fill.style.width = totalSize
+          ? Math.round(completedBytes / totalSize * 100) + "%"
+          : "100%";
+      } catch (e) {
+        failed++;
+        result.textContent += file.name + ": " + e.message + "\n";
+      }
+    }
+
+    status.textContent = failed ? "Upload finished with errors" : "Upload complete";
+    percent.textContent = Math.round(
+      (completed + failed) / list.length * 100
+    ) + "%";
+
+    fill.style.width = percent.textContent;
+    bytes.textContent = sizeText(uploaded) + " uploaded";
+
+    button.disabled = false;
+    button.textContent = "Done";
+    button.onclick = closeModal;
+
+    await refreshAll();
+    toast(completed + " uploaded · " + failed + " failed");
+  };
+}
+
+async function downloadFile(file) {
+  try {
+    const { data, error } = await db.storage
+      .from(BUCKET)
+      .createSignedUrl(file.storage_path, 120);
+
+    if (error) throw error;
+
+    const link = document.createElement("a");
+    link.href = data.signedUrl;
+    link.download = file.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (e) {
+    toast("Download failed: " + e.message);
+  }
+}
+
+async function deleteItem(file) {
+  openModal(file.type === "folder" ? "Delete folder?" : "Delete file?", `
+    <div class="delete-warning-icon">!</div>
+    <div class="delete-message">Permanently delete "${escapeHTML(file.name)}"?</div>
+    <div class="delete-detail">
+      ${file.type === "folder"
+        ? "Files and subfolders inside this folder will also be deleted."
+        : "This file will be permanently removed from shared storage."}
+      This cannot be undone.
+    </div>
+    <div class="delete-actions">
+      <button class="delete-cancel" onclick="closeModal()">Cancel</button>
+      <button class="delete-confirm" id="confirmDeleteButton">Delete</button>
+    </div>
+  `);
+
+  document.querySelector(".modal-card")?.classList.add("delete-dialog");
+
+  const button = $("confirmDeleteButton");
+  button.onclick = () => performDelete(file, button);
+}
+
+async function performDelete(file, button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.innerHTML = '<span class="spinner"></span> Deleting...';
+
+  try {
+    if (file.type === "folder") {
+      const descendants = allFolders.filter(f =>
+        f.id === file.id ||
+        (f.path && file.path && f.path.startsWith(file.path + "/"))
+      );
+
+      const ids = descendants.map(f => f.id);
+      const { data: files, error } = await db
+        .from("shared_files")
+        .select("id,storage_path")
+        .in("folder_id", ids.length ? ids : [file.id]);
+
+      if (error) throw error;
+
+      if (files?.length) {
+        const paths = files.map(f => f.storage_path).filter(Boolean);
+        for (let i = 0; i < paths.length; i += 100) {
+          const { error: storageError } = await db.storage
+            .from(BUCKET).remove(paths.slice(i, i + 100));
+          if (storageError) throw storageError;
+        }
+      }
+
+      const { error: deleteError } = await db
+        .from("shared_folders")
+        .delete()
+        .eq("id", file.id);
+
+      if (deleteError) throw deleteError;
+    } else {
+      const { error: storageError } = await db.storage
+        .from(BUCKET).remove([file.storage_path]);
+
+      if (storageError) throw storageError;
+
+      const { error } = await db
+        .from("shared_files")
+        .delete()
+        .eq("id", file.id);
+
+      if (error) throw error;
+    }
+
+    closeModal();
+
+    const row = [...document.querySelectorAll(".file-item")]
+      .find(el => el.dataset.itemId === file.id);
+
+    if (row) {
+      row.classList.add("removing");
+      await new Promise(resolve => setTimeout(resolve, 260));
+    }
+
+    toast("Deleted successfully");
+    await refreshAll();
+  } catch (e) {
+    button.disabled = false;
+    button.textContent = "Delete";
+    toast("Delete failed: " + e.message);
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([
+    loadFiles(),
+    loadRecent(),
+    loadUploads()
+  ]);
+}
+
+function subscribeRealtime() {
+  if (realtimeChannel) db.removeChannel(realtimeChannel);
+
+  realtimeChannel = db.channel("hotspot-share-changes")
+    .on("postgres_changes", {
+      event: "*", schema: "public", table: "shared_files"
+    }, refreshAll)
+    .on("postgres_changes", {
+      event: "*", schema: "public", table: "shared_folders"
+    }, refreshAll)
+    .on("postgres_changes", {
+      event: "*", schema: "public", table: "activity"
+    }, () => {
+      loadRecent();
+      loadUploads();
+      if ($("history")?.classList.contains("active")) loadHistory();
+    })
+    .subscribe();
+}
+
+async function start() {
+  try {
+    const { data: sessionData, error: sessionError } =
+      await db.auth.getSession();
+
+    if (sessionError) throw sessionError;
+
+    currentUser = sessionData.session?.user || null;
+
+    if (!currentUser) {
+      $("role").textContent = "Signed out";
+      $("roleDetail").textContent = "Sign in to continue";
+      showAccount();
+      return;
+    }
+
+    const { data, error } = await db
+      .from("profiles")
+      .select("*")
+      .eq("id", currentUser.id)
+      .single();
+
+    if (error) throw error;
+
+    profile = data;
+    hostMode = profile.role === "admin";
+
+    $("role").textContent = hostMode ? "Admin" : "Member";
+    $("roleDetail").textContent = profile.display_name;
+    $("accountButton").textContent = profile.display_name;
+
+    // Do not close unrelated modals during background startup.
+    await refreshAll();
+    subscribeRealtime();
+
+  } catch (e) {
+    toast("Startup error: " + e.message);
+    showAccount();
+  }
+}
+
+db.auth.onAuthStateChange((event) => {
+  if (event === "SIGNED_OUT" || event === "SIGNED_IN") {
+    setTimeout(start, 0);
+  }
+});
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/static/sw.js").catch(() => {});
+  });
+}
+
+start();

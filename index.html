@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<meta name="description" content="Temporary file storage. Store files and share them with your friends.">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<title>Temporary Storage</title>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon">☁</div>
+    <div><b>Temporary Storage</b><small>Temporary file storage</small></div>
+  </div>
+  <div class="online"><i></i> Online</div><button id="accountButton" class="account-button" onclick="showAccount()">Account</button>
+</header>
+
+<main>
+<section id="home" class="page active">
+  <div class="welcome">
+    <div><small>TEMPORARY STORAGE</small><h1>Welcome!</h1><p>Store files temporarily and share them with your friends.</p></div>
+    <div class="avatar">☁</div>
+  </div>
+  <div class="stats">
+    <div class="stat"><span>STORAGE USED</span><strong id="storage">0 MB</strong><small>Shared files</small></div>
+    <div class="stat"><span>YOUR ROLE</span><strong id="role">Visitor</strong><small id="roleDetail">Local network</small></div>
+  </div>
+  <div class="quick">
+    <button onclick="newFolder()"> <span>＋</span>New folder</button>
+    <button onclick="document.querySelector('#uploadInput').click()"><span>↑</span>Upload</button>
+    <button onclick="newText()"><span>▤</span>New file</button>
+  </div>
+  <div class="section-heading"><h2>Recent uploads</h2><button class="link" onclick="showPage('files')">See all</button></div>
+  <div class="recent-scroll"><div id="recent" class="file-list"></div></div>
+</section>
+
+<section id="files" class="page">
+  <div class="section-heading"><div><small>STORAGE</small><h1>My Files</h1></div><button class="round" onclick="loadFiles()">↻</button></div>
+  <div class="search">⌕ <input id="search" placeholder="Search files and folders..." oninput="renderFiles()"></div>
+  <div class="crumb" id="crumb"></div>
+  <div class="toolbar">
+    <button onclick="newFolder()">＋ Folder</button>
+    <button onclick="newText()">▤ Text file</button>
+    <button onclick="document.querySelector('#uploadInput').click()">↑ Upload</button><button onclick="document.querySelector('#folderInput').click()">📁 Upload folder</button>
+  </div>
+  <div id="filesList" class="file-list"></div>
+</section>
+
+<section id="uploads" class="page">
+  <small>COMMUNITY SHARING</small>
+  <h1>Uploads</h1>
+  <p class="muted">Files shared by devices connected to this hotspot.</p>
+  <div id="uploadList" class="file-list"></div>
+</section>
+
+<section id="history" class="page">
+  <div class="section-heading">
+    <div><small>YOUR ACTIVITY</small><h1>History</h1></div>
+    <div><button class="link" onclick="clearHistory()">Clear my history</button> <button class="round" onclick="loadHistory()">↻</button></div>
+  </div>
+  <p class="muted">A record of uploads, folder creation, deletions, and other activity.</p>
+  <div id="historyList" class="file-list"></div>
+</section>
+
+
+</main>
+
+<nav class="bottom-nav">
+  <button class="nav active" data-page="home" onclick="showPage('home')"><span>⌂</span>Home</button>
+  <button class="nav" data-page="files" onclick="showPage('files')"><span>▣</span>Files</button>
+  <button class="nav" data-page="uploads" onclick="showPage('uploads')"><span>↑</span>Uploads</button>
+  <button class="nav" data-page="history" onclick="showPage('history')"><span>◷</span>History</button>
+</nav>
+</div>
+
+<input id="uploadInput" type="file" multiple hidden onchange="uploadFiles(this.files)"><input id="folderInput" type="file" webkitdirectory directory multiple hidden onchange="uploadFiles(this.files)">
+<div id="modal" class="modal">
+ <div class="modal-card">
+  <div class="modal-head"><h3 id="modalTitle">Create folder</h3><button onclick="closeModal()">✕</button></div>
+  <div id="modalBody"></div>
+ </div>
+</div>
+<div id="toast" class="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/static/config.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
