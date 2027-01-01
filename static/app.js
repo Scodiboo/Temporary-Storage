@@ -1284,21 +1284,46 @@ async function previewFile(file) {
   }
 }
 
-async function downloadFile(file) {
+function downloadFile(file) {
+  const name = file.name || "File";
+  openModal("Download file?", `
+    <div class="download-confirm-icon">↓</div>
+    <div class="delete-message">Do you want to download this file?</div>
+    <div class="delete-detail download-file-name">${escapeHTML(name)}</div>
+    <div class="delete-actions">
+      <button class="delete-cancel" onclick="closeModal()">Cancel</button>
+      <button class="primary" id="confirmDownloadButton">Download</button>
+    </div>
+  `);
+  document.getElementById("confirmDownloadButton")?.addEventListener("click", () => confirmDownload(file));
+}
+
+async function confirmDownload(file) {
+  const button = document.getElementById("confirmDownloadButton");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Preparing...";
+  }
   try {
     const { data, error } = await db.storage
       .from(BUCKET)
-      .createSignedUrl(file.storage_path, 120);
+      .createSignedUrl(file.storage_path, 120, { download: file.name || true });
 
     if (error) throw error;
 
     const link = document.createElement("a");
     link.href = data.signedUrl;
-    link.download = file.name;
+    link.download = file.name || "download";
+    link.rel = "noopener";
     document.body.append(link);
     link.click();
     link.remove();
+    closeModal();
   } catch (e) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Try again";
+    }
     toast("Download failed: " + e.message);
   }
 }
