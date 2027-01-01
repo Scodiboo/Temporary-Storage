@@ -441,3 +441,46 @@ p{color:var(--muted);font-size:13px;line-height:1.6;margin:5px 0}
   max-height:94dvh;
   overflow:auto;
 }
+
+/* Image preview zoom controls */
+.image-zoom-controls {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  margin:0 0 10px;
+}
+.image-zoom-controls button {
+  min-width:42px;
+  min-height:38px;
+  padding:6px 14px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--panel2);
+  color:var(--text);
+  font-size:18px;
+  font-weight:700;
+}
+.image-zoom-controls button:active { transform:scale(.96); }
+.file-preview-center { overflow:auto; touch-action:pan-x pan-y; }
+.file-preview-image {
+  max-width:100%;
+  max-height:68vh;
+  transform-origin:center center;
+  transition:transform .12s ease-out;
+  user-select:none;
+  -webkit-user-drag:none;
+}
+.file-preview-center.zoomed {
+  display:block;
+  min-height:180px;
+  text-align:center;
+}
+.file-preview-center.zoomed .file-preview-image {
+  max-width:none;
+  max-height:none;
+  width:auto;
+  height:auto;
+  min-width:100%;
+  object-fit:contain;
+}
