@@ -180,9 +180,6 @@ async function signOut() {
     await db.removeChannel(realtimeChannel);
     realtimeChannel = null;
   }
-
-  $("role").textContent = "Signed out";
-  $("roleDetail").textContent = "Sign in to continue";
   $("accountButton").textContent = "Account";
   toast("Signed out");
   showAccount();
@@ -1331,8 +1328,6 @@ async function start() {
     currentUser = sessionData.session?.user || null;
 
     if (!currentUser) {
-      $("role").textContent = "Signed out";
-      $("roleDetail").textContent = "Sign in to continue";
       showAccount();
       return;
     }
@@ -1347,9 +1342,6 @@ async function start() {
 
     profile = data;
     hostMode = profile.role === "admin";
-
-    $("role").textContent = hostMode ? "Admin" : "Member";
-    $("roleDetail").textContent = profile.display_name;
     $("accountButton").textContent = profile.display_name;
 
     // Do not close unrelated modals during background startup.
