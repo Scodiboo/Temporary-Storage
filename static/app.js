@@ -1192,6 +1192,49 @@ async function uploadFiles(files) {
   };
 }
 
+
+function setupImageZoom() {
+  const image = document.querySelector(".file-preview-image");
+  const area = document.querySelector(".file-preview-center");
+  if (!image || !area) return;
+  let scale = 1;
+  let startDistance = 0;
+  let startScale = 1;
+  const apply = () => {
+    image.style.transform = "scale(" + scale + ")";
+    image.style.cursor = scale > 1 ? "grab" : "zoom-in";
+    area.classList.toggle("zoomed", scale > 1);
+  };
+  const change = amount => {
+    scale = Math.max(1, Math.min(5, scale + amount));
+    apply();
+  };
+  document.getElementById("imageZoomIn")?.addEventListener("click", () => change(0.25));
+  document.getElementById("imageZoomOut")?.addEventListener("click", () => change(-0.25));
+  document.getElementById("imageZoomReset")?.addEventListener("click", () => { scale = 1; apply(); });
+  const distance = touches => Math.hypot(
+    touches[0].clientX - touches[1].clientX,
+    touches[0].clientY - touches[1].clientY
+  );
+  area.addEventListener("touchstart", event => {
+    if (event.touches.length === 2) {
+      startDistance = distance(event.touches);
+      startScale = scale;
+    }
+  }, { passive:true });
+  area.addEventListener("touchmove", event => {
+    if (event.touches.length === 2 && startDistance) {
+      event.preventDefault();
+      scale = Math.max(1, Math.min(5, startScale * distance(event.touches) / startDistance));
+      apply();
+    }
+  }, { passive:false });
+  area.addEventListener("touchend", event => {
+    if (event.touches.length < 2) startDistance = 0;
+  }, { passive:true });
+  apply();
+}
+
 async function previewFile(file) {
   try {
     const { data, error } = await db.storage
@@ -1230,8 +1273,12 @@ async function previewFile(file) {
     }
 
     openModal("Preview · " + name,
+      (mime.startsWith("image/") || imageExt.includes(ext)
+        ? '<div class="image-zoom-controls"><button type="button" id="imageZoomOut" aria-label="Zoom out">−</button><button type="button" id="imageZoomReset">Reset</button><button type="button" id="imageZoomIn" aria-label="Zoom in">+</button></div>'
+        : '') +
       '<div class="file-preview">' + content + '</div>' +
       '<button class="primary" onclick="closeModal()">Close preview</button>');
+    if (mime.startsWith("image/") || imageExt.includes(ext)) setupImageZoom();
   } catch (e) {
     toast("Could not preview file: " + e.message);
   }
