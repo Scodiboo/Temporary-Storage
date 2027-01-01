@@ -1042,23 +1042,64 @@ function xhrUpload(file, storagePath, token, progressCallback) {
   });
 }
 
-function chooseFolderUpload() {
+async function chooseFolderUpload() {
   if (!currentUser) return showAccount();
+
+  // Prefer the modern directory picker when the browser provides it.
+  // This works around Android browsers that open the folder chooser but
+  // fail to populate a webkitdirectory file input after permission is granted.
+  if (typeof window.showDirectoryPicker === "function") {
+    try {
+      const root = await window.showDirectoryPicker({ mode: "read" });
+      const files = [];
+
+      async function collectFiles(directory, relativePath) {
+        for await (const [entryName, entry] of directory.entries()) {
+          if (entry.kind === "directory") {
+            await collectFiles(entry, relativePath ? relativePath + "/" + entryName : entryName);
+          } else if (entry.kind === "file") {
+            const file = await entry.getFile();
+            Object.defineProperty(file, "webkitRelativePath", {
+              value: relativePath ? relativePath + "/" + entryName : entryName,
+              configurable: true
+            });
+            files.push(file);
+          }
+        }
+      }
+
+      await collectFiles(root, root.name || "");
+      if (!files.length) {
+        toast("That folder is empty. Choose a folder containing files.");
+        return;
+      }
+      await uploadFiles(files);
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      console.warn("Directory picker failed; trying browser folder input.", error);
+      // Continue to the compatible input fallback below.
+    }
+  }
 
   const input = $("folderInput");
   if (!input) return toast("Folder picker is unavailable.");
-
-  if (!("webkitdirectory" in document.createElement("input"))) {
-    openModal("Folder upload not supported", `
-      <p>This browser does not support selecting an entire folder.</p>
-      <p class="muted">You can still upload multiple files using the Upload button, or try a browser that supports folder selection.</p>
-      <button class="primary" onclick="closeModal(); document.querySelector('#uploadInput').click()">Choose files instead</button>
-    `);
-    return;
-  }
-
+  input.setAttribute("webkitdirectory", "");
+  input.setAttribute("directory", "");
+  input.multiple = true;
   input.value = "";
   input.click();
+}
+
+function handleFolderSelection(input) {
+  const files = input && input.files ? Array.from(input.files) : [];
+  if (!files.length) {
+    toast("Your browser did not provide the folder's files. Try Chrome, or use Upload to select multiple files.");
+    if (input) input.value = "";
+    return;
+  }
+  uploadFiles(files);
+  input.value = "";
 }
 
 async function uploadFiles(files) {
