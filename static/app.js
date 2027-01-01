@@ -572,6 +572,18 @@ async function loadStorageUsage() {
     sizeText(storageUsed) + " / " + sizeText(STORAGE_LIMIT);
 }
 
+function timeAgo(value) {
+  const elapsed = Math.max(0, Date.now() - new Date(value).getTime());
+  const minutes = Math.floor(elapsed / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return minutes + (minutes === 1 ? " minute ago" : " minutes ago");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + (hours === 1 ? " hour ago" : " hours ago");
+  const days = Math.floor(hours / 24);
+  if (days < 7) return days + (days === 1 ? " day ago" : " days ago");
+  return dateText(value);
+}
+
 async function loadRecent() {
   if (!currentUser) return;
 
@@ -579,43 +591,54 @@ async function loadRecent() {
   if (!container) return;
 
   try {
-    const [filesResult, foldersResult] = await Promise.all([
+    const [filesResult, foldersResult, profilesResult] = await Promise.all([
       db.from("shared_files")
-        .select("id,name,created_at")
+        .select("id,name,owner_id,folder_id,created_at")
         .order("created_at", { ascending: false })
         .limit(100),
-
       db.from("shared_folders")
-        .select("id,name,created_at,parent_id")
+        .select("id,name,owner_id,parent_id,created_at")
         .order("created_at", { ascending: false })
-        .limit(100)
+        .limit(200),
+      db.from("profiles").select("id,display_name")
     ]);
 
     if (filesResult.error) throw filesResult.error;
     if (foldersResult.error) throw foldersResult.error;
+    if (profilesResult.error) throw profilesResult.error;
 
-    const items = [
-      ...(filesResult.data || []).map(item => ({
-        ...item,
-        type: "file"
-      })),
-      ...(foldersResult.data || [])
-        .filter(item => item.parent_id === null)
-        .map(item => ({
-          ...item,
-          type: "folder"
-        }))
-    ];
-
-    items.sort((a, b) =>
-      new Date(b.created_at || 0).getTime() -
-      new Date(a.created_at || 0).getTime()
+    const profiles = new Map(
+      (profilesResult.data || []).map(p => [p.id, p.display_name || "Member"])
+    );
+    const folders = new Map(
+      (foldersResult.data || []).map(folder => [folder.id, folder])
     );
 
-    const recentItems = items.slice(0, 30);
+    function folderPath(folderId) {
+      const parts = [];
+      const visited = new Set();
+      let folder = folders.get(folderId);
+      while (folder && !visited.has(folder.id)) {
+        visited.add(folder.id);
+        parts.unshift(folder.name);
+        folder = folder.parent_id ? folders.get(folder.parent_id) : null;
+      }
+      return parts.join(" / ") || "Root folder";
+    }
+
+    const items = [
+      ...(filesResult.data || []).map(item => ({ ...item, type: "file" })),
+      ...(foldersResult.data || [])
+        .filter(item => item.parent_id === null)
+        .map(item => ({ ...item, type: "folder" }))
+    ].sort((a, b) =>
+      new Date(b.created_at || 0).getTime() -
+      new Date(a.created_at || 0).getTime()
+    ).slice(0, 30);
+
     container.replaceChildren();
 
-    if (!recentItems.length) {
+    if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = "No files or folders yet.";
@@ -623,9 +646,9 @@ async function loadRecent() {
       return;
     }
 
-    recentItems.forEach(item => {
+    items.forEach(item => {
       const row = document.createElement("div");
-      row.className = "file-item";
+      row.className = "file-item recent-notification";
 
       const icon = document.createElement("div");
       icon.className = "file-icon";
@@ -634,25 +657,32 @@ async function loadRecent() {
       const info = document.createElement("div");
       info.className = "file-info";
 
+      const activity = document.createElement("div");
+      activity.className = "file-name recent-activity";
+      const uploader = profiles.get(item.owner_id) || "A member";
+      activity.textContent = item.type === "file"
+        ? uploader + " uploaded a file · " + timeAgo(item.created_at)
+        : uploader + " created a folder · " + timeAgo(item.created_at);
+
       const name = document.createElement("div");
-      name.className = "file-name";
+      name.className = "file-meta recent-filename";
       name.textContent = item.name || "Unnamed item";
 
-      const meta = document.createElement("div");
-      meta.className = "file-meta";
-      meta.textContent =
-        (item.type === "folder" ? "Folder" : "Uploaded") +
-        " · " + dateText(item.created_at);
+      const folder = document.createElement("div");
+      folder.className = "file-meta recent-folder";
+      folder.textContent = item.type === "file"
+        ? "Folder: " + folderPath(item.folder_id)
+        : "Folder: " + item.name;
 
-      info.append(name, meta);
+      info.append(activity, name, folder);
       row.append(icon, info);
       container.append(row);
     });
-
   } catch (e) {
     toast("Recent uploads: " + e.message);
   }
 }
+
 async function loadHistory() {
   if (!currentUser) return;
 
