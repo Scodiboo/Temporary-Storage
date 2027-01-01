@@ -1,7 +1,7 @@
 {
-  "name": "Hotspot Share",
-  "short_name": "Hotspot Share",
-  "description": "Nearby local file sharing",
+  "name": "Temporary Storage",
+  "short_name": "Temporary Storage",
+  "description": "Temporary file storage. Store files and share them with your friends.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
