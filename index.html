@@ -78,7 +78,7 @@
 </nav>
 </div>
 
-<input id="uploadInput" type="file" multiple hidden onchange="uploadFiles(this.files)"><input id="folderInput" type="file" webkitdirectory directory multiple hidden onchange="uploadFiles(this.files)">
+<input id="uploadInput" type="file" multiple hidden onchange="uploadFiles(this.files)"><input id="folderInput" type="file" webkitdirectory directory multiple hidden onchange="handleFolderSelection(this)">
 <div id="modal" class="modal">
  <div class="modal-card">
   <div class="modal-head"><h3 id="modalTitle">Create folder</h3><button onclick="closeModal()">✕</button></div>
