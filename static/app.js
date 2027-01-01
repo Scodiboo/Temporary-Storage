@@ -112,8 +112,6 @@ function showAccount() {
     <input class="field" id="authEmail" type="email" placeholder="you@example.com">
     <label>Password</label>
     <input class="field" id="authPassword" type="password" placeholder="Password">
-    <label>Display name (for registration)</label>
-    <input class="field" id="authName" maxlength="40" placeholder="Your name">
     <div class="auth-actions">
       <button class="primary" onclick="signIn()">Sign in</button>
       <button class="primary" onclick="signUp()">Create account</button>
@@ -144,15 +142,15 @@ async function signIn() {
 async function signUp() {
   const email = $("authEmail").value.trim();
   const password = $("authPassword").value;
-  const name = $("authName").value.trim();
-
-  if (!email || !password || !name) return toast("Complete all registration fields");
+  if (!email || !password) return toast("Enter email and password");
   if (password.length < 8) return toast("Password must be at least 8 characters");
 
+  // Use the email prefix as the default display name.
+  const defaultName = email.split("@")[0] || "Member";
   const { data, error } = await db.auth.signUp({
     email,
     password,
-    options: { data: { display_name: name } }
+    options: { data: { display_name: defaultName } }
   });
 
   if (error) return toast(error.message);
