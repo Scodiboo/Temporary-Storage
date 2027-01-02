@@ -239,6 +239,17 @@ function makeItem(file) {
     };
     actions.append(open);
 
+    const folderDownload = document.createElement("button");
+    folderDownload.className = "action";
+    folderDownload.textContent = "↓";
+    folderDownload.title = "Download folder as ZIP";
+    folderDownload.setAttribute("aria-label", "Download folder " + file.name);
+    folderDownload.onclick = event => {
+      event.stopPropagation();
+      downloadFolder(file);
+    };
+    actions.append(folderDownload);
+
     row.onclick = () => {
       currentFolderId = file.id;
       currentPath = file.path || file.name;
@@ -1388,6 +1399,156 @@ async function previewFile(file) {
   } catch (e) {
     toast("Could not preview file: " + e.message);
   }
+}
+
+async function ensureZipLibrary() {
+  if (window.JSZip) return window.JSZip;
+  if (window.__zipLibraryPromise) return window.__zipLibraryPromise;
+
+  window.__zipLibraryPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+    script.onload = () => window.JSZip ? resolve(window.JSZip) : reject(new Error("ZIP library did not load"));
+    script.onerror = () => reject(new Error("Could not load ZIP support. Check your internet connection."));
+    document.head.appendChild(script);
+  });
+  return window.__zipLibraryPromise;
+}
+
+function folderContains(folder, candidate) {
+  let current = candidate;
+  const visited = new Set();
+  while (current && !visited.has(current.id)) {
+    if (current.id === folder.id) return true;
+    visited.add(current.id);
+    current = current.parent_id
+      ? allFolders.find(item => item.id === current.parent_id)
+      : null;
+  }
+  return false;
+}
+
+async function downloadFolder(folder) {
+  if (!currentUser) return showAccount();
+
+  const descendants = allFolders.filter(item => folderContains(folder, item));
+  const folderIds = [folder.id, ...descendants.map(item => item.id)];
+  const folderById = new Map(allFolders.map(item => [item.id, item]));
+
+  openModal("Download folder?", `
+    <div class="download-confirm-icon">↓</div>
+    <div class="delete-message">Download this folder and everything inside it?</div>
+    <div class="delete-detail download-file-name">${escapeHTML(folder.name)} · ZIP archive</div>
+    <p class="muted">The folder structure will be preserved. Large folders may take some time to package.</p>
+    <div id="folderDownloadStatus" class="muted"></div>
+    <div class="delete-actions">
+      <button class="delete-cancel" id="cancelFolderDownload">Cancel</button>
+      <button class="primary" id="confirmFolderDownload">Download</button>
+    </div>
+  `);
+
+  $("cancelFolderDownload").onclick = closeModal;
+  $("confirmFolderDownload").onclick = async () => {
+    const button = $("confirmFolderDownload");
+    const cancel = $("cancelFolderDownload");
+    const status = $("folderDownloadStatus");
+    button.disabled = true;
+    cancel.disabled = true;
+    button.textContent = "Preparing...";
+    try {
+      const JSZip = await ensureZipLibrary();
+      const zip = new JSZip();
+      const folderRoot = zip.folder(folder.name);
+      let files = [];
+      const pageSize = 500;
+
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await db.from("shared_files")
+          .select("id,name,folder_id,storage_path,size,mime_type")
+          .in("folder_id", folderIds)
+          .order("name")
+          .range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        files.push(...(data || []));
+        if (!data || data.length < pageSize) break;
+      }
+
+      if (!files.length) {
+        closeModal();
+        return toast("This folder is empty.");
+      }
+
+      let done = 0;
+      let failed = 0;
+      let next = 0;
+      const errors = [];
+      status.textContent = "Downloading 0 / " + files.length.toLocaleString() + " files...";
+      button.textContent = "Downloading...";
+
+      const worker = async () => {
+        while (true) {
+          const index = next++;
+          if (index >= files.length) return;
+          const item = files[index];
+          try {
+            const { data: signed, error: signedError } = await db.storage
+              .from(BUCKET).createSignedUrl(item.storage_path, 600);
+            if (signedError) throw signedError;
+            const response = await fetch(signed.signedUrl);
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            const blob = await response.blob();
+
+            const parts = [];
+            let current = folderById.get(item.folder_id);
+            const visited = new Set();
+            while (current && current.id !== folder.id && !visited.has(current.id)) {
+              visited.add(current.id);
+              parts.unshift(current.name);
+              current = current.parent_id ? folderById.get(current.parent_id) : null;
+            }
+            const zipPath = [...parts, item.name].join("/");
+            folderRoot.file(zipPath, blob, { binary: true });
+          } catch (error) {
+            failed++;
+            if (errors.length < 10) errors.push(item.name + ": " + (error?.message || "Download failed"));
+          } finally {
+            done++;
+            status.textContent = "Downloading " + done.toLocaleString() + " / " + files.length.toLocaleString() + " · " + failed + " failed";
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(3, files.length) }, () => worker()));
+      if (!zip.files || !Object.keys(zip.files).length) throw new Error("No files could be added to the ZIP archive.");
+      button.textContent = "Creating ZIP...";
+      status.textContent = "Creating ZIP archive on this device...";
+      const blob = await zip.generateAsync({
+        type: "blob",
+        compression: "STORE",
+        streamFiles: true
+      }, metadata => {
+        status.textContent = "Creating ZIP · " + Math.round(metadata.percent) + "%";
+      });
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = folder.name.replace(/[\\/:*?"<>|]/g, "_") + ".zip";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      closeModal();
+      toast("Folder ZIP ready · " + done + " files · " + failed + " failed");
+      if (errors.length) console.warn("Some folder files could not be included:", errors);
+    } catch (error) {
+      console.error("Folder download failed:", error);
+      status.textContent = error?.message || "Folder download failed";
+      button.disabled = false;
+      cancel.disabled = false;
+      button.textContent = "Try again";
+    }
+  };
 }
 
 function downloadFile(file) {
