@@ -1,4 +1,4 @@
-const CACHE = "hotspot-share-v12";
+const CACHE = "hotspot-share-v13";
 const FILES = [
   "/",
   "/static/style.css",
