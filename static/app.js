@@ -1045,13 +1045,18 @@ function xhrUpload(file, storagePath, token, progressCallback) {
 async function chooseFolderUpload() {
   if (!currentUser) return showAccount();
 
-  // Prefer the modern directory picker when the browser provides it.
-  // This works around Android browsers that open the folder chooser but
-  // fail to populate a webkitdirectory file input after permission is granted.
   if (typeof window.showDirectoryPicker === "function") {
     try {
       const root = await window.showDirectoryPicker({ mode: "read" });
       const files = [];
+      openModal("Scanning folder", `
+        <p><span class="spinner"></span>Reading folder contents. This may take a while for folders with thousands of files.</p>
+        <div class="progress-panel">
+          <div class="progress-header"><span id="folderScanStatus">Preparing folder scan...</span><b id="folderScanCount">0 files</b></div>
+          <div class="progress-track"><div class="progress-fill" style="width:35%;animation:progressShine 1.2s linear infinite"></div></div>
+          <p class="muted">Keep this page open. Uploading has not started yet.</p>
+        </div>
+      `);
 
       async function collectFiles(directory, relativePath) {
         for await (const [entryName, entry] of directory.entries()) {
@@ -1064,21 +1069,33 @@ async function chooseFolderUpload() {
               configurable: true
             });
             files.push(file);
+            if (files.length % 50 === 0) {
+              const count = $("folderScanCount");
+              const status = $("folderScanStatus");
+              if (count) count.textContent = files.length.toLocaleString() + " files";
+              if (status) status.textContent = "Scanning " + (entryName || "files") + "...";
+              await new Promise(resolve => setTimeout(resolve, 0));
+            }
           }
         }
       }
 
       await collectFiles(root, root.name || "");
       if (!files.length) {
+        closeModal();
         toast("That folder is empty. Choose a folder containing files.");
         return;
       }
+      const count = $("folderScanCount");
+      const status = $("folderScanStatus");
+      if (count) count.textContent = files.length.toLocaleString() + " files";
+      if (status) status.textContent = "Folder scan complete. Preparing upload...";
+      await new Promise(resolve => setTimeout(resolve, 150));
       await uploadFiles(files);
       return;
     } catch (error) {
-      // Some Android browsers close the system folder chooser without
-      // returning a usable directory handle. Fall through to the file input
-      // instead of silently ending the operation.
+      closeModal();
+      if (error?.name === "AbortError") return;
       console.warn("Directory picker did not return files; trying browser folder input.", error);
       toast("Folder access was not returned. Trying the alternate folder picker...");
     }
