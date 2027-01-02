@@ -1141,19 +1141,17 @@ async function uploadFiles(files) {
   if (!token) return toast("Please sign in again");
 
   openModal("Upload files", `
-    <p>${list.length} file(s) · ${sizeText(totalSize)}</p>
-    <p class="muted">Files expire 48 hours after upload.</p>
+    <p><b>${list.length.toLocaleString()} file(s)</b> · ${sizeText(totalSize)}</p>
+    <p class="muted">Files expire 48 hours after upload. Up to 4 files upload simultaneously.</p>
     <div id="uploadProgress" class="progress-panel">
       <div class="progress-header">
-        <span id="progressStatus">Preparing upload...</span>
+        <span id="progressStatus"><span class="spinner"></span>Preparing folders...</span>
         <b id="progressPercent">0%</b>
       </div>
-      <div class="progress-track">
-        <div id="progressFill" class="progress-fill"></div>
-      </div>
+      <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
       <div class="progress-detail">
         <span id="progressBytes">0 B uploaded</span>
-        <span>${sizeText(totalSize)}</span>
+        <span id="progressFiles">0 / ${list.length.toLocaleString()} files</span>
       </div>
     </div>
     <div id="uploadResult"></div>
@@ -1163,96 +1161,140 @@ async function uploadFiles(files) {
   $("confirmUpload").onclick = async () => {
     const button = $("confirmUpload");
     button.disabled = true;
-    button.textContent = "Uploading...";
-
+    button.textContent = "Preparing...";
     const fill = $("progressFill");
     const percent = $("progressPercent");
     const bytes = $("progressBytes");
     const status = $("progressStatus");
+    const fileCount = $("progressFiles");
     const result = $("uploadResult");
 
     let completed = 0;
     let failed = 0;
     let uploaded = 0;
     let completedBytes = 0;
+    let nextIndex = 0;
+    let shownErrors = 0;
+    const activeProgress = new Map();
 
-    for (const file of list) {
-      try {
-        const relative = file.webkitRelativePath || file.name;
-        const parts = relative.split("/").filter(Boolean);
+    const updateProgress = () => {
+      let activeBytes = 0;
+      for (const value of activeProgress.values()) activeBytes += value;
+      const overall = Math.min(totalSize, completedBytes + activeBytes);
+      const value = totalSize ? Math.min(100, Math.round(overall / totalSize * 100)) : Math.round((completed + failed) / list.length * 100);
+      fill.style.width = value + "%";
+      percent.textContent = value + "%";
+      bytes.textContent = sizeText(completedBytes) + " complete";
+      fileCount.textContent = (completed + failed).toLocaleString() + " / " + list.length.toLocaleString() + " files";
+    };
+
+    try {
+      // Resolve each distinct destination folder once before starting parallel transfers.
+      status.innerHTML = '<span class="spinner"></span>Preparing folder structure...';
+      const selectedFolder = currentFolderId
+        ? allFolders.find(folder => folder.id === currentFolderId)
+        : null;
+      const baseFolderId = selectedFolder?.owner_id === currentUser.id
+        ? currentFolderId
+        : await getOrCreateUserFolder();
+
+      const folderCache = new Map();
+      const prepared = [];
+      for (let i = 0; i < list.length; i++) {
+        const file = list[i];
+        const parts = (file.webkitRelativePath || file.name).split("/").filter(Boolean);
         const filename = parts.pop();
-
-        // Every member's uploads belong in their own top-level folder.
-        // If they are browsing someone else's folder, keep the upload in their own.
-        const selectedFolder = currentFolderId
-          ? allFolders.find(folder => folder.id === currentFolderId)
-          : null;
-        const baseFolderId = selectedFolder?.owner_id === currentUser.id
-          ? currentFolderId
-          : await getOrCreateUserFolder();
-
-        const parentId = parts.length
-          ? await ensureFolderPath(parts.join("/"), baseFolderId)
-          : baseFolderId;
-
-        const fileId = crypto.randomUUID();
-        const storagePath =
-          currentUser.id + "/" + fileId + "/" + filename;
-
-        status.textContent = "Uploading " + filename;
-
-        await xhrUpload(file, storagePath, token, (loaded) => {
-          const overall = completedBytes + loaded;
-          const value = totalSize
-            ? Math.round(overall / totalSize * 100)
-            : 100;
-
-          fill.style.width = value + "%";
-          percent.textContent = value + "%";
-          bytes.textContent = sizeText(overall) + " uploaded";
-        });
-
-        const { error } = await db.from("shared_files").insert({
-          id: fileId,
-          owner_id: currentUser.id,
-          folder_id: parentId,
-          name: filename,
-          storage_path: storagePath,
-          size: file.size,
-          mime_type: file.type || "application/octet-stream"
-        });
-
-        if (error) {
-          await db.storage.from(BUCKET).remove([storagePath]);
-          throw error;
+        const relativeFolder = parts.join("/");
+        let parentId = baseFolderId;
+        if (relativeFolder) {
+          if (!folderCache.has(relativeFolder)) {
+            folderCache.set(relativeFolder, ensureFolderPath(relativeFolder, baseFolderId));
+          }
+          parentId = await folderCache.get(relativeFolder);
         }
-
-        completed++;
-        uploaded += file.size;
-        completedBytes += file.size;
-        fill.style.width = totalSize
-          ? Math.round(completedBytes / totalSize * 100) + "%"
-          : "100%";
-      } catch (e) {
-        failed++;
-        result.textContent += file.name + ": " + e.message + "\n";
+        prepared.push({
+          file,
+          filename,
+          parentId,
+          fileId: crypto.randomUUID()
+        });
+        if ((i + 1) % 100 === 0) {
+          status.innerHTML = '<span class="spinner"></span>Preparing folders · ' + (i + 1).toLocaleString() + ' / ' + list.length.toLocaleString();
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
       }
+
+      status.innerHTML = '<span class="spinner"></span>Uploading with 4 workers...';
+      button.textContent = "Uploading...";
+
+      const worker = async () => {
+        while (true) {
+          const index = nextIndex++;
+          if (index >= prepared.length) return;
+          const item = prepared[index];
+          const { file, filename, parentId, fileId } = item;
+          const storagePath = currentUser.id + "/" + fileId + "/" + filename;
+          activeProgress.set(index, 0);
+          status.textContent = "Uploading " + filename + " · " + (completed + failed + 1).toLocaleString() + " of " + list.length.toLocaleString();
+
+          try {
+            await xhrUpload(file, storagePath, token, loaded => {
+              activeProgress.set(index, loaded);
+              updateProgress();
+            });
+
+            const { error } = await db.from("shared_files").insert({
+              id: fileId,
+              owner_id: currentUser.id,
+              folder_id: parentId,
+              name: filename,
+              storage_path: storagePath,
+              size: file.size,
+              mime_type: file.type || "application/octet-stream"
+            });
+
+            if (error) {
+              await db.storage.from(BUCKET).remove([storagePath]);
+              throw error;
+            }
+
+            completed++;
+            uploaded += file.size;
+            completedBytes += file.size;
+          } catch (e) {
+            failed++;
+            if (shownErrors < 20) {
+              result.textContent += filename + ": " + (e?.message || "Upload failed") + "\\n";
+              shownErrors++;
+            }
+            console.error("Upload failed for " + filename, e);
+          } finally {
+            activeProgress.delete(index);
+            updateProgress();
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(4, prepared.length) }, () => worker()));
+    } catch (e) {
+      console.error("Upload preparation failed", e);
+      status.textContent = "Could not prepare upload: " + (e?.message || "Unknown error");
+      button.disabled = false;
+      button.textContent = "Try again";
+      return;
     }
 
     status.textContent = failed ? "Upload finished with errors" : "Upload complete";
-    percent.textContent = Math.round(
-      (completed + failed) / list.length * 100
-    ) + "%";
-
+    percent.textContent = Math.round((completed + failed) / list.length * 100) + "%";
     fill.style.width = percent.textContent;
     bytes.textContent = sizeText(uploaded) + " uploaded";
-
+    fileCount.textContent = completed.toLocaleString() + " uploaded · " + failed.toLocaleString() + " failed";
     button.disabled = false;
     button.textContent = "Done";
     button.onclick = closeModal;
 
     await refreshAll();
-    toast(completed + " uploaded · " + failed + " failed");
+    toast(completed.toLocaleString() + " uploaded · " + failed.toLocaleString() + " failed");
   };
 }
 
