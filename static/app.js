@@ -1076,9 +1076,11 @@ async function chooseFolderUpload() {
       await uploadFiles(files);
       return;
     } catch (error) {
-      if (error && error.name === "AbortError") return;
-      console.warn("Directory picker failed; trying browser folder input.", error);
-      // Continue to the compatible input fallback below.
+      // Some Android browsers close the system folder chooser without
+      // returning a usable directory handle. Fall through to the file input
+      // instead of silently ending the operation.
+      console.warn("Directory picker did not return files; trying browser folder input.", error);
+      toast("Folder access was not returned. Trying the alternate folder picker...");
     }
   }
 
@@ -1094,12 +1096,16 @@ async function chooseFolderUpload() {
 function handleFolderSelection(input) {
   const files = input && input.files ? Array.from(input.files) : [];
   if (!files.length) {
-    toast("Your browser did not provide the folder's files. Try Chrome, or use Upload to select multiple files.");
+    toast("Android returned an empty folder selection. Try opening the folder picker in Chrome, or use Upload to select files.");
     if (input) input.value = "";
     return;
   }
-  uploadFiles(files);
-  input.value = "";
+  // File objects remain readable after resetting the input.
+  if (input) input.value = "";
+  uploadFiles(files).catch(error => {
+    console.error("Folder upload could not start:", error);
+    toast("Could not start folder upload: " + (error?.message || "Unknown error"));
+  });
 }
 
 async function uploadFiles(files) {
