@@ -1049,8 +1049,10 @@ async function chooseFolderUpload() {
     try {
       const root = await window.showDirectoryPicker({ mode: "read" });
       const files = [];
+      let scanned = 0;
+      let lastPaint = 0;
       openModal("Scanning folder", `
-        <p><span class="spinner"></span>Reading folder contents. This may take a while for folders with thousands of files.</p>
+        <p><span class="spinner"></span>Reading folder contents. Large folders may take a while.</p>
         <div class="progress-panel">
           <div class="progress-header"><span id="folderScanStatus">Preparing folder scan...</span><b id="folderScanCount">0 files</b></div>
           <div class="progress-track"><div class="progress-fill" style="width:35%;animation:progressShine 1.2s linear infinite"></div></div>
@@ -1058,26 +1060,47 @@ async function chooseFolderUpload() {
         </div>
       `);
 
+      const paintScan = (name, force = false) => {
+        const now = Date.now();
+        if (!force && now - lastPaint < 250) return;
+        lastPaint = now;
+        const count = $("folderScanCount");
+        const status = $("folderScanStatus");
+        if (count) count.textContent = scanned.toLocaleString() + " files";
+        if (status) status.textContent = name ? "Scanning " + name + "..." : "Scanning folder contents...";
+      };
+
+      // Read directory entries in parallel batches. File handles are converted
+      // concurrently, while subdirectories are traversed concurrently as well.
       async function collectFiles(directory, relativePath) {
-        for await (const [entryName, entry] of directory.entries()) {
-          if (entry.kind === "directory") {
-            await collectFiles(entry, relativePath ? relativePath + "/" + entryName : entryName);
-          } else if (entry.kind === "file") {
+        const entries = [];
+        for await (const entry of directory.values()) entries.push(entry);
+
+        const fileEntries = entries.filter(entry => entry.kind === "file");
+        const directories = entries.filter(entry => entry.kind === "directory");
+
+        const batchSize = 32;
+        for (let i = 0; i < fileEntries.length; i += batchSize) {
+          const batch = fileEntries.slice(i, i + batchSize);
+          const batchFiles = await Promise.all(batch.map(async entry => {
             const file = await entry.getFile();
             Object.defineProperty(file, "webkitRelativePath", {
-              value: relativePath ? relativePath + "/" + entryName : entryName,
+              value: relativePath ? relativePath + "/" + entry.name : entry.name,
               configurable: true
             });
-            files.push(file);
-            if (files.length % 50 === 0) {
-              const count = $("folderScanCount");
-              const status = $("folderScanStatus");
-              if (count) count.textContent = files.length.toLocaleString() + " files";
-              if (status) status.textContent = "Scanning " + (entryName || "files") + "...";
-              await new Promise(resolve => setTimeout(resolve, 0));
-            }
+            return file;
+          }));
+          files.push(...batchFiles);
+          scanned += batchFiles.length;
+          paintScan(batch[batch.length - 1]?.name);
+          if (scanned % 256 < batchFiles.length) {
+            await new Promise(resolve => setTimeout(resolve, 0));
           }
         }
+
+        await Promise.all(directories.map(entry =>
+          collectFiles(entry, relativePath ? relativePath + "/" + entry.name : entry.name)
+        ));
       }
 
       await collectFiles(root, root.name || "");
@@ -1086,11 +1109,10 @@ async function chooseFolderUpload() {
         toast("That folder is empty. Choose a folder containing files.");
         return;
       }
-      const count = $("folderScanCount");
+      paintScan("", true);
       const status = $("folderScanStatus");
-      if (count) count.textContent = files.length.toLocaleString() + " files";
       if (status) status.textContent = "Folder scan complete. Preparing upload...";
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await new Promise(resolve => setTimeout(resolve, 100));
       await uploadFiles(files);
       return;
     } catch (error) {
